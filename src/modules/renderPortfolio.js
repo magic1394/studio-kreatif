@@ -38,7 +38,7 @@ export function renderPortfolio(portfolioData) {
             </div>
             ${
               item.customUrl
-                ? `<iframe src="${item.customUrl}" loading="lazy" title="Preview Interaktif ${item.title}" tabindex="-1" style="position:absolute; inset:0; width:100%; height:100%; border:none; pointer-events:none; z-index:1;"></iframe>`
+                ? `<iframe src="${item.customUrl}${item.customUrl.includes('?') ? '&' : '?'}thumbnail=1" loading="lazy" title="Preview Interaktif ${item.title}" tabindex="-1" style="position:absolute; inset:0; width:100%; height:100%; border:none; pointer-events:none; z-index:1;"></iframe>`
                 : item.thumbnailUrl
                 ? `<img src="${item.thumbnailUrl}" alt="Thumbnail Studi ${item.title}" class="portfolio-img" loading="lazy" />`
                 : item.youtubeId
