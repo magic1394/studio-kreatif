@@ -6,12 +6,109 @@
 footer{position:fixed;z-index:2;left:50%;bottom:max(24px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(560px,calc(100% - 36px));padding:12px 16px 10px;border:1px solid var(--line);border-radius:16px;background:var(--glass);backdrop-filter:blur(14px);text-align:center;pointer-events:none}#hint{color:#f5ddbec9;font-size:10px;letter-spacing:.05em}#rail{height:2px;margin-top:10px;border-radius:2px;background:#f5ddbe30;overflow:hidden}#progress{height:100%;width:0;background:var(--gold);box-shadow:0 0 9px #e7b78080}#loading{position:fixed;z-index:5;inset:0;display:grid;place-items:center;background:#17110c;transition:opacity .45s}#loading.hidden{opacity:0;pointer-events:none}#loading span{font:12px Georgia,serif;letter-spacing:.18em;color:var(--muted);text-transform:uppercase}#status{position:fixed;z-index:4;left:50%;top:50%;transform:translate(-50%,-50%);display:none;padding:12px 16px;border-radius:12px;background:#281c16;color:#ffdfc6;font-size:13px}@media(max-width:600px){.brand{font-size:9px}#room{font-size:9px;padding:8px 10px}footer{bottom:max(16px,env(safe-area-inset-bottom));width:calc(100% - 22px)}#hint{font-size:9px}}
 </style></head><body><div id="stage"><img id="frame" alt="Tur kamera Luxury Villa"></div><header><div class="brand">Luxury Villa<small>Tur kamera interaktif</small></div><div id="room">Dapur</div></header><div id="loading"><span>Menyiapkan tur</span></div><div id="status"></div>
 <script>
-(()=>{const count=168,sections=[[0,'Dapur'],[24,'Jalur Transisi 1'],[48,'Ruang keluarga'],[72,'Galeri seni'],[96,'Kamar tidur'],[120,'Jalur Transisi 2'],[144,'Kamar mandi']];const stage=document.getElementById('stage'),img=document.getElementById('frame'),room=document.getElementById('room'),status=document.getElementById('status'),loading=document.getElementById('loading');let travel=0,active=-1,drag=null;const cache=new Map();
-function at(v){return ((Math.round(v)%count)+count)%count}
-function load(i){if(cache.has(i))return cache.get(i);const im=new Image();im.src='frames/frame_'+String(i+1).padStart(4,'0')+'.webp';cache.set(i,im);im.onerror=()=>{status.textContent='Frame '+String(i+1).padStart(4,'0')+' belum tersedia.';status.style.display='block'};return im}
-function trim(c){for(const [i] of cache){const dist=Math.min(Math.abs(i-c),count-Math.abs(i-c));if(dist>5)cache.delete(i)}for(let d=-2;d<=4;d++)load((c+d+count)%count)}
-function draw(){const i=at(travel);if(i===active)return;active=i;const im=load(i);if(im.complete&&im.naturalWidth){img.src=im.src;loading.classList.add('hidden')}else im.onload=()=>{if(active===i){img.src=im.src;loading.classList.add('hidden')}};let label=sections[0][1];for(const [start,name] of sections)if(i>=start)label=name;room.textContent=label;trim(i)}
-function add(d){travel+=d;draw()}stage.addEventListener('pointerdown',e=>{if(e.pointerType==='mouse'&&e.button!==0)return;stage.setPointerCapture(e.pointerId);drag={x:e.clientX,t:travel};stage.style.cursor='grabbing'});stage.addEventListener('pointermove',e=>{if(drag){travel=drag.t+(drag.x-e.clientX)*.38;draw()}});function end(){drag=null;stage.style.cursor='ew-resize'}stage.addEventListener('pointerup',end);stage.addEventListener('pointercancel',end);stage.addEventListener('wheel',e=>{e.preventDefault();const d=Math.abs(e.deltaX)>Math.abs(e.deltaY)?e.deltaX:e.deltaY;add(d*.22)},{passive:false});load(0);draw()})();
+(()=>{
+  const count=168;
+  const sections=[[0,'Dapur'],[24,'Jalur Transisi 1'],[48,'Ruang keluarga'],[72,'Galeri seni'],[96,'Kamar tidur'],[120,'Jalur Transisi 2'],[144,'Kamar mandi']];
+  const stage=document.getElementById('stage'),img=document.getElementById('frame'),room=document.getElementById('room'),status=document.getElementById('status'),loading=document.getElementById('loading');
+  let targetTravel=0,travel=0,active=-1,drag=null,rafId=0;
+  const cache=new Map();
+
+  function at(v){return ((Math.round(v)%count)+count)%count}
+
+  function load(i){
+    if(cache.has(i))return cache.get(i);
+    const im=new Image();
+    im.decoding='async';
+    im.src='frames/frame_'+String(i+1).padStart(4,'0')+'.webp';
+    cache.set(i,im);
+    im.onerror=()=>{status.textContent='Frame '+String(i+1).padStart(4,'0')+' belum tersedia.';status.style.display='block'};
+    return im;
+  }
+
+  function preloadAround(c){
+    for(let d=-8;d<=14;d++)load((c+d+count)%count);
+  }
+
+  // Progressive background preload so scrubbing never stalls
+  let bgIdx=0;
+  function preloadAllBg(){
+    if(bgIdx>=count)return;
+    const batch=4;
+    let pending=0;
+    for(let k=0;k<batch&&bgIdx<count;k++,bgIdx++){
+      const im=load(bgIdx);
+      if(!im.complete){
+        pending++;
+        const next=()=>{if(--pending===0)setTimeout(preloadAllBg,30)};
+        im.addEventListener('load',next,{once:true});
+        im.addEventListener('error',next,{once:true});
+      }
+    }
+    if(pending===0)setTimeout(preloadAllBg,16);
+  }
+
+  function drawFrame(i){
+    if(i===active)return;
+    active=i;
+    const im=load(i);
+    if(im.complete&&im.naturalWidth){
+      img.src=im.src;
+      loading.classList.add('hidden');
+    }else{
+      im.onload=()=>{
+        if(active===i){
+          img.src=im.src;
+          loading.classList.add('hidden');
+        }
+      };
+    }
+    let label=sections[0][1];
+    for(const [start,name] of sections)if(i>=start)label=name;
+    room.textContent=label;
+    preloadAround(i);
+  }
+
+  function tick(){
+    const diff=targetTravel-travel;
+    if(Math.abs(diff)>0.02){
+      travel+=diff*0.18;
+      drawFrame(at(travel));
+      rafId=requestAnimationFrame(tick);
+    }else{
+      travel=targetTravel;
+      drawFrame(at(travel));
+      rafId=0;
+    }
+  }
+
+  function kick(){if(!rafId)rafId=requestAnimationFrame(tick)}
+
+  stage.addEventListener('pointerdown',e=>{
+    if(e.pointerType==='mouse'&&e.button!==0)return;
+    stage.setPointerCapture(e.pointerId);
+    drag={x:e.clientX,t:targetTravel};
+    stage.style.cursor='grabbing';
+  });
+  stage.addEventListener('pointermove',e=>{
+    if(drag){
+      targetTravel=drag.t+(drag.x-e.clientX)*0.32;
+      kick();
+    }
+  });
+  function end(){drag=null;stage.style.cursor='ew-resize'}
+  stage.addEventListener('pointerup',end);
+  stage.addEventListener('pointercancel',end);
+  stage.addEventListener('wheel',e=>{
+    e.preventDefault();
+    const d=Math.abs(e.deltaX)>Math.abs(e.deltaY)?e.deltaX:e.deltaY;
+    targetTravel+=d*0.18;
+    kick();
+  },{passive:false});
+
+  load(0);
+  drawFrame(0);
+  setTimeout(preloadAllBg,250);
+})();
 </script></body></html>
 
 
