@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Luxury Villa — Interactive Exhibition</title>
+  <style>
+    :root { --paper:#f1e7d9; --muted:#cbb9a4; --line:rgba(241,231,217,.33); }
+    * { box-sizing:border-box; } html,body { width:100%; height:100%; margin:0; overflow:hidden; background:#130e0a; }
+    body { color:var(--paper); font:11px/1.2 system-ui,-apple-system,"Segoe UI",sans-serif; letter-spacing:.1em; text-transform:uppercase; }
+    #app, canvas { position:fixed; inset:0; width:100%; height:100%; display:block; touch-action:none; }
+    header { position:fixed; z-index:2; inset:max(20px,env(safe-area-inset-top)) max(22px,env(safe-area-inset-right)) auto max(22px,env(safe-area-inset-left)); display:flex; justify-content:space-between; align-items:center; pointer-events:none; }
+    #brand { font-family:Georgia,serif; font-size:12px; letter-spacing:.13em; } #room { color:var(--muted); }
+    footer { position:fixed; z-index:2; left:max(22px,env(safe-area-inset-left)); right:max(22px,env(safe-area-inset-right)); bottom:max(24px,env(safe-area-inset-bottom)); display:flex; justify-content:space-between; gap:15px; align-items:center; }
+    .hint { color:var(--muted); white-space:nowrap; }
+    #loader { position:fixed; inset:0; z-index:3; display:grid; place-items:center; background:#130e0a; transition:opacity .7s ease,visibility .7s ease; }
+    #loader.done { opacity:0; visibility:hidden; } #loader span { color:var(--muted); font-size:11px; letter-spacing:.15em; }
+    @media (max-width:650px) { .hint { font-size:9px; } }
+  </style>
+</head>
+<body>
+  <main id="app"></main>
+  <header><span id="brand">Luxury Villa / Interactive Exhibition</span><span id="room">Kitchen</span></header>
+  <footer><span id="room-state">Free Explore</span><span class="hint">Geser trackpad untuk berjalan · cubit untuk zoom</span></footer>
+  <div id="loader"><span>Menyiapkan pameran</span></div>
+  <script type="importmap">
+    { "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.160.1/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.1/examples/jsm/"
+    } }
+  </script>
+  <script type="module">
+    import * as THREE from 'three';
+    import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+    import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+    import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
+    import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+    import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+    import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+    import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
+    import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+    const app=document.getElementById('app'), loader=document.getElementById('loader');
+    const room=document.getElementById('room'), roomState=document.getElementById('room-state');
+    // Production quality adapts before the renderer allocates its buffers.
+    // Phones, high-DPI displays, and lower-core devices get a leaner path.
+    const isMobile=matchMedia('(pointer:coarse)').matches || innerWidth<760;
+    const isLeanDevice=isMobile || (navigator.hardwareConcurrency||8)<=4;
+    const productionQuality=isLeanDevice ? 'lean' : 'balanced';
+    const renderer=new THREE.WebGLRenderer({antialias:false,powerPreference:'high-performance'});
+    const maxPixelRatio=productionQuality==='lean' ? 1 : 1.35;
+    renderer.setPixelRatio(Math.min(devicePixelRatio,maxPixelRatio)); renderer.setSize(innerWidth,innerHeight); renderer.setClearColor(0x17100b,1); renderer.autoClear=true; renderer.shadowMap.enabled=true; renderer.shadowMap.type=THREE.PCFSoftShadowMap; renderer.shadowMap.autoUpdate=false;
+    renderer.outputColorSpace=THREE.SRGBColorSpace; renderer.toneMapping=THREE.ACESFilmicToneMapping; renderer.toneMappingExposure=1.16;
+    app.appendChild(renderer.domElement);
+    const scene=new THREE.Scene(); scene.background=new THREE.Color(0x17100b); scene.fog=new THREE.FogExp2(0x17100b,.014);
+    // A wider architectural lens establishes the exhibition rather than
+    // presenting the kitchen as a close-up product shot.
+    const camera=new THREE.PerspectiveCamera(40,innerWidth/innerHeight,.08,200);
+    // A restrained base leaves room for the warm, directional pools below.
+    const hemi=new THREE.HemisphereLight(0xffdfbd,0x24150d,1.05); scene.add(hemi);
+    const key=new THREE.DirectionalLight(0xffd7a8,1.65); key.position.set(0,30,20); scene.add(key);
+    const ambient=new THREE.AmbientLight(0xffdcc0,.32); scene.add(ambient);
+    const fill=new THREE.PointLight(0xffc18a,48,44,2); scene.add(fill);
+    // Small ceiling pools make the expanded aisle readable without washing
+    // the entire floor into one flat, bright plane.
+    const corridorLights=[[-39,10.7,-42],[0,10.7,-42],[39,10.7,-42],[-39,10.7,42],[0,10.7,42],[39,10.7,42],[-42,10.7,-39],[-42,10.7,0],[-42,10.7,39],[42,10.7,-39],[42,10.7,0],[42,10.7,39]];
+    // Four broad pools cover the full promenade. More point lights looked
+    // brighter but were wasteful in a freely moving public viewer.
+    corridorLights.filter((_,index)=>[1,4,7,10].includes(index)).forEach(([x,y,z])=>{const light=new THREE.PointLight(0xffc994,112,34,2);light.position.set(x,y,z);scene.add(light);});
+    let shadowCasters=0;
+    const addSpot=(x,y,z,tx,ty,tz,intensity=150,angle=.43,penumbra=.72,distance=28,castsShadow=false)=>{
+      const spot=new THREE.SpotLight(0xffb77a,intensity,distance,angle,penumbra,1.75);
+      spot.position.set(x,y,z); spot.target.position.set(tx,ty,tz);
+      if(castsShadow && shadowCasters<3){
+        shadowCasters++; spot.castShadow=true; spot.shadow.mapSize.set(1024,1024);
+        spot.shadow.bias=-.00015; spot.shadow.normalBias=.025;
+      }
+      scene.add(spot,spot.target);
+    };
+    // Paired warm wall-washes illuminate the broad aisle walls. Darker gaps
+    // between pools retain the depth and gallery mood of the reference.
+    const aisleWashes=[
+      [-39,11,-42,-34,2,-42],[0,11,-42,0,2,-42],[39,11,-42,34,2,-42],
+      [-39,11,42,-34,2,42],[0,11,42,0,2,42],[39,11,42,34,2,42],
+      [-42,11,-39,-42,2,-34],[-42,11,0,-42,2,0],[-42,11,39,-42,2,34],
+      [42,11,-39,42,2,-34],[42,11,0,42,2,0],[42,11,39,42,2,34]
+    ];
+    aisleWashes.filter((_,index)=>[1,4,7,10].includes(index)).forEach((spec,index)=>addSpot(...spec,250,.50,.78,30,index<2));
+    // Interleaved spots fill the intervals between the primary wall washes,
+    // making the long aisle feel consistently luminous at walking height.
+    const aisleAccents=[
+      [-20,11,-42,-18,2,-42],[20,11,-42,18,2,-42],[-20,11,42,-18,2,42],[20,11,42,18,2,42],
+      [-42,11,-20,-42,2,-18],[-42,11,20,-42,2,18],[42,11,-20,42,2,-18],[42,11,20,42,2,18]
+    ];
+    if(productionQuality==='balanced') aisleAccents.filter((_,index)=>index%2===0).forEach(spec=>addSpot(...spec,145,.52,.80,25));
+    // Each interior pool is aimed at a designed surface rather than toward
+    // the visitor, preserving furniture detail and a calm exhibition feel.
+    const roomWashes=[
+      [-5,11,-19,-5,2,-14],[5,11,-19,5,2,-14],
+      [19,11,-5,14,2,-5],[19,11,5,14,2,5],
+      [9,11,19,13,2,14],[19,11,9,14,2,13],
+      [-5,11,19,-5,2,14],[5,11,19,5,2,14],
+      [-19,11,-5,-14,2,-5],[-19,11,5,-14,2,5]
+    ];
+    roomWashes.filter((_,index)=>index%2===0).forEach((spec,index)=>addSpot(...spec,245,.42,.72,26,index===0));
+    const roomAccents=[
+      [-10,11,-19,-10,2,-14],[10,11,-19,10,2,-14],
+      [19,11,-10,14,2,-10],[19,11,10,14,2,10],
+      [13,11,19,14,2,10],[19,11,13,10,2,14],
+      [-10,11,19,-10,2,14],[10,11,19,10,2,14],
+      [-19,11,-10,-14,2,-10],[-19,11,10,-14,2,10]
+    ];
+    if(productionQuality==='balanced') roomAccents.filter((_,index)=>index%3===0).forEach(spec=>addSpot(...spec,150,.48,.76,23));
+    // Linear architectural light is used only as soft fill. RectAreaLight
+    // cannot cast shadows in Three.js; the three focused spots above provide
+    // the static shadow detail while these keep ceiling edges and aisles warm.
+    RectAreaLightUniformsLib.init();
+    const addLinearLight=(x,y,z,width,height,intensity=5.5)=>{
+      const light=new THREE.RectAreaLight(0xffc68e,intensity,width,height);
+      light.position.set(x,y,z); light.lookAt(x,0,z); scene.add(light);
+    };
+    addLinearLight(0,11.45,-21,18,.28,7.0); addLinearLight(0,11.45,21,18,.28,7.0);
+    addLinearLight(-21,11.45,0,.28,18,6.0); addLinearLight(21,11.45,0,.28,18,6.0);
+    const pmrem=new THREE.PMREMGenerator(renderer); scene.environment=pmrem.fromScene(new RoomEnvironment(),.04).texture;
+    // The production chain avoids full-screen AO, which was the heaviest
+    // per-frame pass. Baked AO from the GLB is retained; bloom stays subtle
+    // on capable devices and is omitted automatically on lean devices.
+    const composer=new EffectComposer(renderer);
+    composer.addPass(new RenderPass(scene,camera));
+    if(productionQuality==='balanced'){
+      composer.addPass(new UnrealBloomPass(new THREE.Vector2(innerWidth,innerHeight),.10,.28,.94));
+      composer.addPass(new SMAAPass(innerWidth*renderer.getPixelRatio(),innerHeight*renderer.getPixelRatio()));
+    }
+    composer.addPass(new OutputPass());
+
+    // A procedural, polished charcoal granite replaces the low-contrast
+    // travertine on the exhibition slabs. Keeping it procedural avoids a
+    // large additional download while retaining mineral grain at close range.
+    function seededNoise(x,y){
+      let n=Math.imul(x,374761393)^Math.imul(y,668265263); n=(n^(n>>>13))*1274126177;
+      return ((n^(n>>>16))>>>0)/4294967295;
+    }
+    function createGraniteMaps(){
+      const size=512, colorData=new Uint8Array(size*size*4), roughData=new Uint8Array(size*size*4);
+      for(let y=0;y<size;y++) for(let x=0;x<size;x++){
+        const i=(y*size+x)*4, fine=seededNoise(x,y)-.5, coarse=seededNoise(Math.floor(x/11),Math.floor(y/11))-.5;
+        const ribbon=Math.sin(x*.022+Math.sin(y*.041)*2.1+y*.003)*.5+.5;
+        const speck=seededNoise(x*7,y*11), vein=(ribbon>.965?1:0)+(speck>.992?1:0);
+        const mineral=Math.max(-1,Math.min(1,fine*.58+coarse*.42));
+        colorData[i]=Math.round(38+mineral*15+vein*17);
+        colorData[i+1]=Math.round(42+mineral*14+vein*14);
+        colorData[i+2]=Math.round(41+mineral*13+vein*11);
+        colorData[i+3]=255;
+        const rough=Math.round(48+Math.max(0,mineral)*28+vein*21);
+        roughData[i]=roughData[i+1]=roughData[i+2]=rough; roughData[i+3]=255;
+      }
+      const color=new THREE.DataTexture(colorData,size,size,THREE.RGBAFormat); color.colorSpace=THREE.SRGBColorSpace;
+      const roughness=new THREE.DataTexture(roughData,size,size,THREE.RGBAFormat); roughness.colorSpace=THREE.NoColorSpace;
+      [color,roughness].forEach(texture=>{texture.wrapS=texture.wrapT=THREE.RepeatWrapping;texture.minFilter=THREE.LinearMipmapLinearFilter;texture.magFilter=THREE.LinearFilter;texture.needsUpdate=true;});
+      return {color,roughness};
+    }
+    const graniteMaps=createGraniteMaps();
+
+    // Blender is Z-up, while glTF/Three.js is Y-up.  Convert the proven
+    // exhibition camera coordinate (x, y, z) -> (x, z, -y) before placing the
+    // user. This begins at the deliberately distant Kitchen gallery view.
+    const blenderToThree = (x,y,z) => new THREE.Vector3(x,z,-y);
+    const yaw = new THREE.Object3D(), pitch = new THREE.Object3D(); yaw.add(pitch); pitch.add(camera); scene.add(yaw);
+    // Keep the proven Kitchen exhibition coordinates, but derive the precise
+    // orientation from their converted target. This prevents hand-tuned yaw
+    // and pitch from drifting away from the intended Blender composition.
+    // Keep the viewer inside the perimeter shell. The wider architectural
+    // lens supplies the requested breathing room without exposing the back
+    // side of the exhibition set.
+    const startPosition=blenderToThree(0,25.2,5.40), startTarget=blenderToThree(0,17.4,4.86);
+    const startDirection=startTarget.clone().sub(startPosition).normalize();
+    yaw.position.copy(startPosition); camera.position.set(0,0,0);
+    yaw.rotation.y=Math.atan2(-startDirection.x,-startDirection.z);
+    pitch.rotation.x=Math.asin(startDirection.y);
+    let pointer=false, lastX=0, lastY=0, lastTouch=null, pinchDistance=0;
+    const motion=new THREE.Vector3();
+    // The expanded perimeter sits at roughly 53.4 units after the exhibition
+    // scale. Keep a small safety margin while allowing visitors onto the two
+    // new floor-slab bands right up to the outer wall.
+    const limit=50.0, minY=4.35, maxY=6.15;
+    function keepInside(){ const r=Math.hypot(yaw.position.x,yaw.position.z); if(r>limit){yaw.position.x*=limit/r;yaw.position.z*=limit/r;} yaw.position.y=Math.max(minY,Math.min(maxY,yaw.position.y)); }
+    function look(dx,dy){ yaw.rotation.y-=dx*.004; pitch.rotation.x=Math.max(-0.42,Math.min(0.28,pitch.rotation.x-dy*.004)); }
+    renderer.domElement.addEventListener('pointerdown',e=>{if(e.pointerType==='touch')return;pointer=true;lastX=e.clientX;lastY=e.clientY;renderer.domElement.setPointerCapture(e.pointerId)});
+    renderer.domElement.addEventListener('pointermove',e=>{if(!pointer)return;look(e.clientX-lastX,e.clientY-lastY);lastX=e.clientX;lastY=e.clientY});
+    renderer.domElement.addEventListener('pointerup',()=>pointer=false); renderer.domElement.addEventListener('pointercancel',()=>pointer=false);
+    // Two-finger trackpad scroll is direct free movement: vertical scroll
+    // walks through the villa; horizontal scroll turns the view. Keyboard
+    // movement is intentionally omitted so this behaves like a gallery demo.
+    renderer.domElement.addEventListener('wheel',e=>{e.preventDefault();const dx=THREE.MathUtils.clamp(e.deltaX,-90,90),dy=THREE.MathUtils.clamp(e.deltaY,-90,90);if(Math.abs(dx)>1)look(dx*.55,0);if(Math.abs(dy)>1){motion.set(0,0,dy*.030);motion.applyAxisAngle(new THREE.Vector3(0,1,0),yaw.rotation.y);yaw.position.add(motion);keepInside();}},{passive:false});
+    const touchDistance=t=>Math.hypot(t[0].clientX-t[1].clientX,t[0].clientY-t[1].clientY);
+    renderer.domElement.addEventListener('touchstart',e=>{if(e.touches.length===1){lastTouch={x:e.touches[0].clientX,y:e.touches[0].clientY};pinchDistance=0;}else if(e.touches.length===2){lastTouch=null;pinchDistance=touchDistance(e.touches);}},{passive:false});
+    renderer.domElement.addEventListener('touchmove',e=>{if(e.touches.length===1&&lastTouch){e.preventDefault();const touch=e.touches[0];look(touch.clientX-lastTouch.x,touch.clientY-lastTouch.y);lastTouch={x:touch.clientX,y:touch.clientY};}else if(e.touches.length===2){e.preventDefault();const distance=touchDistance(e.touches);if(pinchDistance){camera.fov=THREE.MathUtils.clamp(camera.fov*(pinchDistance/distance),22,52);camera.updateProjectionMatrix();}pinchDistance=distance;}},{passive:false});
+    renderer.domElement.addEventListener('touchend',e=>{if(e.touches.length===1){lastTouch={x:e.touches[0].clientX,y:e.touches[0].clientY};pinchDistance=0;}else if(!e.touches.length){lastTouch=null;pinchDistance=0;}},{passive:true});
+    addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);composer.setSize(innerWidth,innerHeight)});
+    new GLTFLoader().load('./villa_exhibition_premium.glb',gltf=>{
+      const upgradedMaterials=new Map(), anisotropy=Math.min(renderer.capabilities.getMaxAnisotropy(),productionQuality==='lean'?2:4);
+      const graniteFloorMaterial=new THREE.MeshPhysicalMaterial({
+        color:0xffffff, map:graniteMaps.color, roughnessMap:graniteMaps.roughness,
+        bumpMap:graniteMaps.roughness, bumpScale:.018, roughness:.24, metalness:.08,
+        side:THREE.DoubleSide, clearcoat:.42, clearcoatRoughness:.16, envMapIntensity:1.18
+      });
+      graniteFloorMaterial.name='Mat_Floor_Polished_Granite';
+      const tuneMaterial=m=>{
+        if(upgradedMaterials.has(m)) return upgradedMaterials.get(m);
+        ['map','normalMap','roughnessMap','metalnessMap','aoMap','emissiveMap'].forEach(key=>{if(m[key])m[key].anisotropy=anisotropy;});
+        let result=m;
+        if(/(?:^Mat_Floor$|Floor_Slab)/i.test(m.name) && m.isMeshStandardMaterial){
+          result=new THREE.MeshPhysicalMaterial({
+            color:0xffffff, map:graniteMaps.color, roughnessMap:graniteMaps.roughness,
+            bumpMap:graniteMaps.roughness, bumpScale:.018, roughness:.24, metalness:.08,
+            side:THREE.DoubleSide, clearcoat:.42, clearcoatRoughness:.16
+          });
+          result.name='Mat_Floor_Polished_Granite';
+        } else if(/(?:travertine|marble)/i.test(m.name) && m.isMeshStandardMaterial){
+          result=new THREE.MeshPhysicalMaterial({
+            color:m.color, map:m.map, normalMap:m.normalMap, normalScale:m.normalScale,
+            roughnessMap:m.roughnessMap, metalnessMap:m.metalnessMap, aoMap:m.aoMap,
+            roughness:Math.min(m.roughness,.38), metalness:m.metalness, transparent:m.transparent,
+            opacity:m.opacity, side:THREE.DoubleSide, clearcoat:.16, clearcoatRoughness:.20
+          });
+          result.name=m.name;
+        }
+        result.envMapIntensity=1.05; result.side=THREE.DoubleSide; result.needsUpdate=true;
+        upgradedMaterials.set(m,result); return result;
+      };
+      gltf.scene.traverse(object=>{
+        // The exported utility discs were useful for placement, but read as
+        // exposed hardware in a real-time view. Keep their illumination while
+        // treating the actual fittings as concealed architectural downlights.
+        if(/(?:Aisle_Downlight|Interior_Spotlight)_(?:Trim|Glow)/.test(object.name)) object.visible=false;
+        if(object.isMesh){
+          object.castShadow=true;object.receiveShadow=true;
+          if(/(?:Premium_Floor_Slab|Floor_Tile)/.test(object.name)) object.material=graniteFloorMaterial;
+          else if(Array.isArray(object.material)) object.material=object.material.map(tuneMaterial);
+          else if(object.material) object.material=tuneMaterial(object.material);
+        }
+      });
+      scene.add(gltf.scene); renderer.shadowMap.needsUpdate=true; shadowsPrepared=false; loader.classList.add('done');
+    },undefined,err=>{document.querySelector('#loader span').textContent='Model tidak dapat dimuat'; console.error(err)});
+    let previous=performance.now(), shadowsPrepared=false;
+    (function loop(now){
+      requestAnimationFrame(loop); previous=now;
+      fill.position.copy(yaw.position).add(new THREE.Vector3(0,1.7,0));
+      if(!shadowsPrepared){renderer.shadowMap.needsUpdate=true;shadowsPrepared=true;}
+      composer.render();
+    })(performance.now());
+  </script>
+</body>
+</html>
