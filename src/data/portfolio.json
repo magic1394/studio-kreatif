@@ -83,15 +83,16 @@
     },
     {
       "id": "port-arch-blender",
-      "title": "Dari Referensi ke Visual 3D — Studi Fasad Rumah Modern",
+      "title": "Luxury Villa — Walkthrough 3D Interaktif",
       "category": "ai-motion",
       "categoryLabel": "Visualisasi Arsitektur",
-      "duration": "3 Tahap",
+      "duration": "Interactive 3D",
       "aspectRatio": "16:9",
       "youtubeId": "",
-      "thumbnailUrl": "/images/sunconcept_process_board.jpg",
-      "stats": "Blender • 3D Modeling • Lighting • Rendering",
-      "description": "Alur proyek konseptual: membaca bentuk & karakter acuan visual (01), menyusun massa di Blender (02), hingga penyatuan material, cahaya, & render akhir (03)."
+      "customUrl": "/luxury-villa/index.html",
+      "thumbnailUrl": "/luxury-villa/frames/frame_0001.webp",
+      "stats": "Blender • 168 Frame WebP • Walkthrough Interaktif",
+      "description": "Jelajahi interior dan eksterior Luxury Villa secara interaktif langsung di browser. Frame WebP dimuat sesuai posisi pengguna."
     }
   ]
 }
